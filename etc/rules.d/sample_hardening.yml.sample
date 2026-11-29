@@ -12,7 +12,8 @@ checks:
     rationale: "Disabling unused filesystems reduces the local attack surface."
     remediation: "echo 'install cramfs /bin/false' > /etc/modprobe.d/cramfs.conf"
     severity: medium
-    condition: none
+    # all: each rule is true when cramfs is disabled. `none` would fail a hardened host.
+    condition: all
     rules:
       - "c:modprobe -n -v cramfs -> r:install /bin/false|Module cramfs not found"
       - "not c:lsmod -> r:cramfs"

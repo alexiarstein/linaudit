@@ -62,7 +62,7 @@ msgid "Extra waivers file, besides /etc/linaudit/waivers.conf."
 msgstr ""
 
 #: crates/linaudit/src/cli.rs
-msgid "Directory or file with YAML compliance rules (SCA), besides /etc/linaudit/rules.d."
+msgid "YAML compliance file or directory (SCA), in addition to /etc/linaudit/rules.d. Repeat the flag for more than one path. Unlike the default directory, these paths are not checked for root ownership."
 msgstr ""
 
 #: crates/linaudit/src/cli.rs
@@ -2854,6 +2854,105 @@ msgstr ""
 
 #: crates/linaudit-core/src/profile.rs
 msgid "graphical sessions installed"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "rule has no '->' separator: {rule}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "rule must end with 'r:': {part}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "invalid regex '{pattern}': {err}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "unknown rule prefix (expected c:, f: or d:): {prefix}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "undefined variable ${name}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "command timed out after {secs}s"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+msgid "could not run command"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "could not read {path}: {err}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "could not list {path}: {err}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "directory scan timed out: {path}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "directory scan stopped at the depth limit: {path}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "unknown condition '{cond}'"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "matched files: {files}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "YAML error in {path}: {err}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "could not stat {path}: {err}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "{path} is a symlink"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "{path} is not owned by root"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "{path} is group or world writable (mode {mode})"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "could not load {path}"
+msgstr ""
+
+#: crates/linaudit-core/src/sca.rs
+#. {name} is replaced by a value: keep it exactly as is
+msgid "untrusted rules path {path}"
 msgstr ""
 
 #: crates/linaudit-core/src/waivers.rs

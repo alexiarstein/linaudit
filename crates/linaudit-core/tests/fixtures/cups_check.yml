@@ -1,0 +1,20 @@
+policy:
+  id: "test-cups"
+  name: "CUPS Service Check"
+  description: "Checks if CUPS service is disabled"
+  regex_type: "standard"
+
+checks:
+  - id: 2001
+    title: "Ensure CUPS is not enabled"
+    description: "The Common Unix Print System (CUPS) service provides the ability to print to both local and network printers. A system running the CUPS service can also accept print jobs from remote systems and distribute them to appropriate printer queues."
+    rationale: "If the system does not need to print jobs or accept print jobs from other systems, it is recommended that CUPS be disabled to reduce the potential attack surface."
+    remediation: "Run the following command to disable CUPS:\n# systemctl disable cups"
+    compliance:
+      - cis_csc: ["2.6", "2.7"]
+    references:
+      - "https://www.cups.org/"
+    condition: none
+    rules:
+      - "c:systemctl is-enabled cups -> r:disabled|not-found"
+      - "not c:systemctl status cups -> r:Active: active"

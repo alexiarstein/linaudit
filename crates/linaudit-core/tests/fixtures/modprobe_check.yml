@@ -1,0 +1,21 @@
+policy:
+  id: "test-modprobe"
+  name: "Kernel Module Check"
+  description: "Checks if certain kernel modules are disabled"
+  regex_type: "standard"
+
+checks:
+  - id: 3022
+    title: "Ensure cramfs module is disabled"
+    description: "The cramfs filesystem type is a compressed read-only Linux filesystem embedded in small footprint systems. A cramfs image can be used without having to first decompress the image."
+    rationale: "Removing support for unneeded filesystem types reduces the local attack surface of the system."
+    remediation: "Run the following commands to disable the cramfs module:\n# modprobe -r cramfs\n# echo 'install cramfs /bin/false' > /etc/modprobe.d/cramfs.conf\n# echo 'blacklist cramfs' >> /etc/modprobe.d/cramfs.conf"
+    compliance:
+      - cis_csc: ["2.6", "2.7"]
+    references:
+      - "https://www.kernel.org/doc/Documentation/filesystems/cramfs.txt"
+    condition: none
+    rules:
+      - "c:modprobe -n -v cramfs -> r:install /bin/false|Module cramfs not found"
+      - "not c:lsmod -> r:cramfs"
+      - 'd:/etc/modprobe.d/ -> .conf -> r:^blacklist\s+cramfs'

@@ -178,7 +178,11 @@ El título es el del caso "cumple"; cuando falla, el reporte muestra el detalle 
 
 ## sca
 
-Controles cargados dinámicamente desde archivos de políticas YAML en `/etc/linaudit/rules.d/` o directorios especificados mediante `--rules-dir`. Compatible con la sintaxis de Security Configuration Assessment (SCA) de Atomicorp / AWP Agent / Wazuh.
+Controles cargados dinámicamente desde archivos de políticas YAML en `/etc/linaudit/rules.d/` o en rutas pasadas con `--rules-dir` (la opción se repite; no se separa con comas). Compatible con la sintaxis de Security Configuration Assessment (SCA) de Atomicorp / AWP Agent / Wazuh.
+
+`/etc/linaudit/rules.d` se carga solo y sus reglas `c:` se ejecutan como root. El directorio y cada archivo tienen que ser de root, no ser escribibles por el grupo ni por otros, y no ser enlaces simbólicos. Si no lo son, el archivo no se ejecuta y el reporte lleva un error `SCA-TRUST`. Las rutas de `--rules-dir` las elige quien invoca el comando y no pasan por ese control.
+
+Una condición distinta de `all`, `any` o `none` (también con espacios) es un error del control, no se evalúa como `all`. Una regla que no se puede interpretar, una variable `$NOMBRE` sin definir, un archivo que no se pudo leer o un comando que no llegó a terminar tampoco cuentan como "no coincidió".
 
 | Sintaxis de regla | Descripción |
 |---|---|
@@ -186,7 +190,7 @@ Controles cargados dinámicamente desde archivos de políticas YAML en `/etc/lin
 | `not c:<cmd> -> r:<regex>` | La salida del comando `<cmd>` no debe coincidir con `<regex>` |
 | `f:<archivo> -> r:<regex>` | El contenido de `<archivo>` debe coincidir con `<regex>` |
 | `not f:<archivo> -> r:<regex>` | El contenido de `<archivo>` no debe coincidir con `<regex>` |
-| `d:<directorio> -> <ext> -> r:<regex>` | Los archivos con extensión `<ext>` en `<directorio>` deben coincidir con `<regex>` |
+| `d:<directorio> -> <ext> -> r:<regex>` | Los archivos cuya extensión es `<ext>` deben coincidir con `<regex>`. `<ext>` puede ser `.conf`, `conf`, `\.conf$` o `r:.*\.conf`; no es una subcadena del nombre. El recorrido no sigue enlaces simbólicos. |
 
 Condiciones admitidas:
 - `all`: Todas las reglas deben cumplirse.

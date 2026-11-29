@@ -73,8 +73,8 @@ pub struct Args {
     #[arg(long, value_name = "FILE", help = N_!("Extra waivers file, besides /etc/linaudit/waivers.conf."))]
     pub waivers: Option<PathBuf>,
 
-    #[arg(long = "rules-dir", alias = "rules", value_delimiter = ',', value_name = "DIR", help = N_!(
-        "Directory or file with YAML compliance rules (SCA), besides /etc/linaudit/rules.d."
+    #[arg(long = "rules-dir", alias = "rules", value_name = "PATH", help = N_!(
+        "YAML compliance file or directory (SCA), in addition to /etc/linaudit/rules.d. Repeat the flag for more than one path. Unlike the default directory, these paths are not checked for root ownership."
     ))]
     pub rules_dir: Vec<PathBuf>,
 

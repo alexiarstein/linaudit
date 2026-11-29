@@ -55,6 +55,10 @@ impl Fixture {
         self
     }
 
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     pub fn ctx(&self) -> Context {
         Context {
             os: self.os.clone(),
