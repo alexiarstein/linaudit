@@ -14,8 +14,9 @@
 //! como "no coincidió": el control queda en error.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -24,7 +25,7 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer};
 
 use crate::checks::util::{file_mode, live_command_timeout, Timed};
-use crate::checks::walk::{scan_timeout, walk, WalkOpts};
+use crate::checks::walk::scan_timeout;
 use crate::checks::Context;
 use crate::model::{Emitter, ResultExt, Severity};
 use crate::tr;
@@ -146,18 +147,20 @@ impl ParsedRule {
             (false, trimmed)
         };
 
-        let parts: Vec<&str> = body.split("->").map(|s| s.trim()).collect();
-        if parts.len() < 2 {
+        let Some((first, rest)) = body.split_once("->") else {
             return Err(tr!("rule has no '->' separator: {rule}", rule = rule_text));
-        }
-
-        let first = parts[0];
-        let last = parts[parts.len() - 1];
-
-        let pattern = if let Some(pat) = last.strip_prefix("r:") {
-            pat.trim()
+        };
+        let first = first.trim();
+        // El `->` de la estructura es el que introduce `r:`. Un `->` adentro del
+        // patrón (por ejemplo `a->b`) forma parte de la expresión regular.
+        let (extensions, pattern) = if first.starts_with("d:") {
+            split_directory_rest(rest.trim())?
         } else {
-            return Err(tr!("rule must end with 'r:': {part}", part = last));
+            let rest = rest.trim();
+            let Some(pat) = rest.strip_prefix("r:") else {
+                return Err(tr!("rule must end with 'r:': {part}", part = rest));
+            };
+            (None, pat.trim())
         };
 
         let regex = regex::RegexBuilder::new(pattern)
@@ -183,11 +186,7 @@ impl ParsedRule {
             })
         } else if let Some(dir) = first.strip_prefix("d:") {
             let dir_str = resolve_vars(dir.trim(), variables)?;
-            let extensions = if parts.len() >= 3 {
-                parts[1].split('|').map(|ext| ext.trim().to_string()).filter(|ext| !ext.is_empty()).collect()
-            } else {
-                vec!["*".to_string()]
-            };
+            let extensions = extensions.unwrap_or_else(|| vec!["*".to_string()]);
             Ok(ParsedRule {
                 target: RuleTarget::Directory { path: PathBuf::from(dir_str), extensions },
                 regex,
@@ -198,6 +197,30 @@ impl ParsedRule {
             Err(tr!("unknown rule prefix (expected c:, f: or d:): {prefix}", prefix = first))
         }
     }
+}
+
+/// Separa la extensión opcional del patrón de un `d:`. El separador estructural
+/// es ` -> ` cuyo lado derecho empieza con `r:`; se usa el último que cumple eso
+/// para que el patrón pueda contener ` -> `.
+fn split_directory_rest(rest: &str) -> Result<(Option<Vec<String>>, &str), String> {
+    let mut end = rest.len();
+    while let Some(i) = rest[..end].rfind(" -> ") {
+        let right = rest[i + 4..].trim();
+        if let Some(pat) = right.strip_prefix("r:") {
+            let left = rest[..i].trim();
+            let extensions = if left.is_empty() {
+                None
+            } else {
+                Some(left.split('|').map(|ext| ext.trim().to_string()).filter(|ext| !ext.is_empty()).collect())
+            };
+            return Ok((extensions, pat.trim()));
+        }
+        end = i;
+    }
+    if let Some(pat) = rest.strip_prefix("r:") {
+        return Ok((None, pat.trim()));
+    }
+    Err(tr!("rule must end with 'r:': {part}", part = rest))
 }
 
 fn var_regex() -> &'static Regex {
@@ -258,6 +281,11 @@ fn run_command(ctx: &Context, cmd: &str) -> Result<String, String> {
     let limit = COMMAND_TIMEOUT.min(scan_timeout());
     match live_command_timeout(ctx, "sh", &["-c", cmd], limit) {
         Some(Timed::Done(out)) => {
+            // 127: el comando no existe. 126: no se pudo ejecutar. `systemctl
+            // is-enabled` sale con 1 y deja el estado en stdout: eso sí se evalúa.
+            if matches!(out.code, Some(126 | 127)) && out.stdout.is_empty() {
+                return Err(tr!("could not run command").to_string());
+            }
             let mut s = out.stdout;
             if !out.stderr.is_empty() {
                 if !s.is_empty() && !s.ends_with('\n') {
@@ -317,25 +345,22 @@ pub fn evaluate_rule(
             let Some(logical) = path.to_str() else {
                 return Err(tr!("could not read {path}: {err}", path = path.display(), err = "not utf-8"));
             };
-            let real = ctx.path(logical);
-            if !real.exists() {
-                false
-            } else {
-                let mut any = false;
-                for node in walk_tree(ctx, logical)? {
-                    if !node.file || !extensions.iter().any(|ext| file_matches_ext(&node.name, ext)) {
-                        continue;
-                    }
-                    match read_text(&node.real)? {
-                        Some(content) if rule.regex.is_match(&content) => {
-                            any = true;
-                            matched_files.push(node.logical);
-                        }
-                        Some(_) | None => {}
-                    }
+            let mut any = false;
+            // `Path::exists` es false también cuando un directorio padre no se
+            // puede recorrer. Solo "no existe" es una ausencia; el resto es error.
+            for node in walk_tree(ctx, logical)? {
+                if !node.file || !extensions.iter().any(|ext| file_matches_ext(&node.name, ext)) {
+                    continue;
                 }
-                any
+                match read_text(&node.real)? {
+                    Some(content) if rule.regex.is_match(&content) => {
+                        any = true;
+                        matched_files.push(node.logical);
+                    }
+                    Some(_) | None => {}
+                }
             }
+            any
         }
     };
     Ok(if rule.negate { !raw } else { raw })
@@ -394,49 +419,73 @@ struct Node {
 }
 
 /// Recorre sin seguir enlaces simbólicos, con tope de profundidad y de tiempo.
-/// Un recorrido incompleto es un error: una política `none` no puede dar pass
-/// sobre un árbol que no se terminó de mirar.
+/// Un error al leer un directorio anidado no se salta: una política `none` no
+/// puede dar pass sobre un árbol incompleto. `walk` del resto del motor
+/// descarta esos errores, por eso este recorrido es propio.
 fn walk_tree(ctx: &Context, logical: &str) -> Result<Vec<Node>, String> {
-    let real_root = ctx.path(logical);
-    if let Err(e) = fs::read_dir(&real_root) {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            return Ok(Vec::new());
-        }
-        return Err(tr!("could not list {path}: {err}", path = logical, err = e));
-    }
     let mut nodes = Vec::new();
     let mut hit_depth = false;
-    let opts = WalkOpts {
-        max_depth: Some(WALK_MAX_DEPTH),
-        deadline: Some(Instant::now() + scan_timeout()),
-        ..Default::default()
-    };
-    let finished = walk(ctx, logical, &opts, &mut |e| {
-        if e.depth == 0 {
-            return;
-        }
-        if e.is_dir() && e.depth == WALK_MAX_DEPTH {
-            let has_child = fs::read_dir(e.real).ok().and_then(|mut d| d.next()).is_some();
-            if has_child {
-                hit_depth = true;
-            }
-        }
-        if e.meta.file_type().is_symlink() || e.is_file() {
-            nodes.push(Node {
-                name: e.name().to_string(),
-                logical: e.path.to_string(),
-                real: e.real.to_path_buf(),
-                file: e.is_file(),
-            });
-        }
-    });
-    if !finished {
+    let deadline = Instant::now() + scan_timeout();
+    walk_rec(ctx, logical, 0, deadline, &mut nodes, &mut hit_depth)?;
+    if Instant::now() > deadline {
         return Err(tr!("directory scan timed out: {path}", path = logical));
     }
     if hit_depth {
         return Err(tr!("directory scan stopped at the depth limit: {path}", path = logical));
     }
     Ok(nodes)
+}
+
+fn walk_rec(
+    ctx: &Context,
+    logical: &str,
+    depth: usize,
+    deadline: Instant,
+    nodes: &mut Vec<Node>,
+    hit_depth: &mut bool,
+) -> Result<(), String> {
+    if Instant::now() > deadline {
+        return Ok(());
+    }
+    let real = ctx.path(logical);
+    let meta = match fs::symlink_metadata(&real) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(tr!("could not list {path}: {err}", path = logical, err = e)),
+        Ok(m) => m,
+    };
+    let name = logical.rsplit('/').next().unwrap_or(logical).to_string();
+    let symlink = meta.file_type().is_symlink();
+    let file = meta.file_type().is_file();
+    if depth == 0 && symlink {
+        return Err(tr!("{path} is a symlink", path = logical));
+    }
+    if depth > 0 && (symlink || file) {
+        nodes.push(Node { name, logical: logical.to_string(), real: real.clone(), file });
+    }
+    if symlink || !meta.is_dir() {
+        return Ok(());
+    }
+    if depth >= WALK_MAX_DEPTH {
+        match fs::read_dir(&real) {
+            Ok(dir) => {
+                if dir.count() > 0 {
+                    *hit_depth = true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(tr!("could not list {path}: {err}", path = logical, err = e)),
+        }
+        return Ok(());
+    }
+    let entries = fs::read_dir(&real).map_err(|e| tr!("could not list {path}: {err}", path = logical, err = e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| tr!("could not list {path}: {err}", path = logical, err = e))?;
+        let child_name = entry.file_name();
+        let child_name = child_name.to_string_lossy();
+        let child = if logical == "/" { format!("/{child_name}") } else { format!("{logical}/{child_name}") };
+        walk_rec(ctx, &child, depth + 1, deadline, nodes, hit_depth)?;
+    }
+    Ok(())
 }
 
 enum Cond {
@@ -480,10 +529,6 @@ pub fn evaluate_check(
         return CheckVerdict::Error { detail: errors.join("\n") };
     }
 
-    if outcomes.is_empty() {
-        return CheckVerdict::Pass;
-    }
-
     let cond = match condition(check.condition.as_deref()) {
         Ok(c) => c,
         Err(detail) => return CheckVerdict::Error { detail },
@@ -502,7 +547,9 @@ pub fn run_policy(policy: &Policy, ctx: &Context, em: &mut Emitter) {
 
     for check in &policy.checks {
         let verdict = evaluate_check(check, policy.variables.as_ref(), ctx, &cmd_cache);
-        let check_id = format!("SCA-{}", check.id.as_str());
+        // El id del control es local a la política. Sin el id de la política,
+        // dos archivos con `id: 1` comparten `SCA-1` y una excepción tapa ambos.
+        let check_id = format!("SCA-{}-{}", policy.policy.id, check.id.as_str());
         let severity = check.severity.unwrap_or(Severity::Medium);
         match verdict {
             CheckVerdict::Pass => {
@@ -589,10 +636,13 @@ fn load_policy_path(path: &Path, seen: &mut HashSet<PathBuf>, ctx: &Context, em:
     }
 }
 
-fn looks_like_policy(path: &Path) -> bool {
-    match fs::read_to_string(path) {
-        Ok(content) => content.contains("policy:"),
-        Err(_) => true,
+/// `true` si el documento tiene una clave `policy` (aunque esté entre comillas).
+/// Un YAML inválido es un error: no se salta en silencio.
+fn policy_document(text: &str) -> Result<bool, String> {
+    match serde_norway::from_str::<serde_norway::Value>(text) {
+        Ok(serde_norway::Value::Mapping(map)) => Ok(map.contains_key(&serde_norway::Value::String("policy".into()))),
+        Ok(_) => Ok(false),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -612,21 +662,80 @@ fn absolute(path: &Path) -> PathBuf {
     }
 }
 
+/// Cada componente, desde el archivo hasta `/`, tiene que ser de root y no
+/// escribible por otros. Si un padre lo es, se puede reemplazar el archivo
+/// entre el stat y la lectura.
+fn trust_chain(path: &Path) -> Result<(), String> {
+    for ancestor in path.ancestors() {
+        trusted(ancestor)?;
+        if ancestor == Path::new("/") {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Abre la política sin seguir un enlace y lee ese mismo descriptor, después
+/// de volver a comprobar dueño y modo sobre el fd.
+fn read_dropin(path: &Path) -> Result<String, String> {
+    trust_chain(path)?;
+    let mut file = File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| {
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            tr!("{path} is a symlink", path = path.display())
+        } else {
+            tr!("could not read {path}: {err}", path = path.display(), err = e)
+        }
+    })?;
+    let meta = file.metadata().map_err(|e| tr!("could not stat {path}: {err}", path = path.display(), err = e))?;
+    if meta.uid() != 0 {
+        return Err(tr!("{path} is not owned by root", path = path.display()));
+    }
+    let mode = meta.mode() & 0o7777;
+    if mode & 0o022 != 0 {
+        return Err(tr!(
+            "{path} is group or world writable (mode {mode})",
+            path = path.display(),
+            mode = format!("{mode:o}")
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(|e| tr!("could not read {path}: {err}", path = path.display(), err = e))?;
+    Ok(text)
+}
+
+fn load_text(path: &Path, text: &str, seen: &mut HashSet<PathBuf>, ctx: &Context, em: &mut Emitter) {
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !seen.insert(key) {
+        return;
+    }
+    match policy_document(text) {
+        Ok(true) => match load_policy_str(text) {
+            Ok(policy) => run_policy(&policy, ctx, em),
+            Err(e) => emit_load_error(em, path, e),
+        },
+        Ok(false) => {}
+        Err(e) => emit_load_error(em, path, tr!("YAML error in {path}: {err}", path = path.display(), err = e)),
+    }
+}
+
 fn load_discovered(nodes: Vec<Node>, require_trust: bool, seen: &mut HashSet<PathBuf>, ctx: &Context, em: &mut Emitter) {
     for node in nodes {
-        if !is_policy_name(&node.name) {
+        if !is_policy_name(&node.name) || !node.file {
+            if require_trust && is_policy_name(&node.name) && !node.file {
+                let id = format!("SCA-TRUST-{}", node.name.replace('.', "-"));
+                emit_trust(em, &id, Path::new(&node.logical), tr!("{path} is a symlink", path = node.logical));
+            }
             continue;
         }
         if require_trust {
             let id = format!("SCA-TRUST-{}", node.name.replace('.', "-"));
-            if let Err(reason) = trusted(&node.real) {
-                emit_trust(em, &id, Path::new(&node.logical), reason);
-                continue;
+            match read_dropin(&node.real) {
+                Ok(text) => load_text(&node.real, &text, seen, ctx, em),
+                Err(reason) => emit_trust(em, &id, Path::new(&node.logical), reason),
             }
-        } else if !node.file {
-            continue;
-        }
-        if node.file && looks_like_policy(&node.real) {
+        } else if let Ok(text) = fs::read_to_string(&node.real) {
+            load_text(&node.real, &text, seen, ctx, em);
+        } else {
             load_policy_path(&node.real, seen, ctx, em);
         }
     }
@@ -660,7 +769,7 @@ pub fn run(ctx: &Context, em: &mut Emitter) {
         Err(e) => {
             emit_trust(em, "SCA-TRUST", Path::new(logical), tr!("could not stat {path}: {err}", path = logical, err = e));
         }
-        Ok(_) => match trusted(&real) {
+        Ok(_) => match trust_chain(&real) {
             Err(reason) => emit_trust(em, "SCA-TRUST", Path::new(logical), reason),
             Ok(()) => match walk_tree(ctx, logical) {
                 Ok(nodes) => load_discovered(nodes, true, &mut seen, ctx, em),
@@ -886,7 +995,7 @@ checks:
         }
         let got = results(&fix, &[]);
         assert!(got.keys().any(|k| k.starts_with("SCA-TRUST")), "{got:?}");
-        assert!(!got.contains_key("SCA-1"), "untrusted policy must not run: {got:?}");
+        assert!(!got.keys().any(|k| k == "SCA-1" || k == "SCA-t-1"), "untrusted policy must not run: {got:?}");
     }
 
     #[test]
@@ -900,7 +1009,7 @@ checks:
         let host = fix.root().join("opt/rules");
         let got = results(&fix, &[host]);
         assert!(!got.keys().any(|k| k.starts_with("SCA-TRUST")));
-        assert_eq!(got["SCA-7"].status, Status::Pass);
+        assert_eq!(got["SCA-t-7"].status, Status::Pass);
     }
 
     #[test]
@@ -932,6 +1041,84 @@ checks:
         assert_eq!(policy.checks[0].condition.as_deref(), Some("all"));
         let rule = ParsedRule::parse(&policy.checks[0].rules[2], None).unwrap();
         assert!(rule.regex.is_match("blacklist cramfs"), "{}", rule.pattern);
+    }
+
+    #[test]
+    fn regex_keeps_an_arrow_inside_the_pattern() {
+        let rule = ParsedRule::parse("f:/etc/x -> r:^a->b$", None).unwrap();
+        assert_eq!(rule.pattern, "^a->b$");
+        assert!(rule.regex.is_match("a->b"));
+        let dir = ParsedRule::parse("d:/etc/modprobe.d -> r:.*\\.conf -> r:^a->b$", None).unwrap();
+        assert_eq!(dir.pattern, "^a->b$");
+        match dir.target {
+            RuleTarget::Directory { extensions, .. } => assert_eq!(extensions, vec!["r:.*\\.conf"]),
+            _ => panic!("directory"),
+        }
+    }
+
+    #[test]
+    fn empty_rules_follow_the_condition() {
+        let fix = Fixture::new();
+        let ctx = fix.ctx();
+        let cache = CommandCache::new();
+        assert!(matches!(evaluate_check(&check_with("all", &[] as &[&str]), None, &ctx, &cache), CheckVerdict::Pass));
+        assert!(matches!(evaluate_check(&check_with("none", &[] as &[&str]), None, &ctx, &cache), CheckVerdict::Pass));
+        assert!(matches!(evaluate_check(&check_with("any", &[] as &[&str]), None, &ctx, &cache), CheckVerdict::Fail { .. }));
+        match evaluate_check(&check_with("nope", &[] as &[&str]), None, &ctx, &cache) {
+            CheckVerdict::Error { detail } => assert!(detail.contains("nope"), "{detail}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unreadable_parent_is_not_a_missing_directory() {
+        let fix = Fixture::new();
+        fix.dir("/etc/locked");
+        fix.mode("/etc/locked", 0o000);
+        let ctx = fix.ctx();
+        let cache = CommandCache::new();
+        let check = check_with("none", &["d:/etc/locked/child -> .conf -> r:TOKEN"]);
+        let verdict = evaluate_check(&check, None, &ctx, &cache);
+        if euid() == 0 {
+            assert!(matches!(verdict, CheckVerdict::Pass), "{verdict:?}");
+        } else {
+            assert!(matches!(verdict, CheckVerdict::Error { .. }), "{verdict:?}");
+        }
+        fix.mode("/etc/locked", 0o755);
+
+        fix.dir("/etc/tree/private");
+        fix.file("/etc/tree/private/s.conf", "TOKEN\n");
+        fix.mode("/etc/tree/private", 0o000);
+        let nested = check_with("none", &["d:/etc/tree -> .conf -> r:TOKEN"]);
+        let verdict = evaluate_check(&nested, None, &ctx, &cache);
+        if euid() == 0 {
+            assert!(matches!(verdict, CheckVerdict::Fail { .. }), "{verdict:?}");
+        } else {
+            assert!(matches!(verdict, CheckVerdict::Error { .. }), "{verdict:?}");
+        }
+        fix.mode("/etc/tree/private", 0o755);
+    }
+
+    #[test]
+    fn quoted_policy_key_is_loaded() {
+        let fix = Fixture::new();
+        fix.file("/etc/marker", "ok\n");
+        fix.file(
+            "/opt/rules/quoted.yml",
+            "\"policy\":\n  id: q\nchecks:\n  - id: 3\n    title: loaded\n    rules:\n      - \"f:/etc/marker -> r:^ok$\"\n",
+        );
+        let got = results(&fix, &[fix.root().join("opt/rules")]);
+        assert_eq!(got["SCA-q-3"].status, Status::Pass, "{got:?}");
+    }
+
+    #[test]
+    fn a_missing_command_is_not_a_negated_pass() {
+        let ctx = Context::new(crate::system::OsInfo::parse("ID=debian\n"), true, true);
+        let cache = CommandCache::new();
+        let missing = check_with("all", &["not c:/definitely/not-installed-linaudit -> r:Active: active"]);
+        assert!(matches!(evaluate_check(&missing, None, &ctx, &cache), CheckVerdict::Error { .. }));
+        let failed = check_with("all", &["c:false -> r:zzz"]);
+        assert!(matches!(evaluate_check(&failed, None, &ctx, &cache), CheckVerdict::Fail { .. }));
     }
 
     fn check_with(condition: &str, rules: &[impl AsRef<str>]) -> ScaCheck {

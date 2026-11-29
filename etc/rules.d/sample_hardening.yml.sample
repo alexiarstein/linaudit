@@ -10,7 +10,7 @@ checks:
     title: "Ensure cramfs module is disabled"
     description: "The cramfs filesystem type is a compressed read-only Linux filesystem embedded in small footprint systems."
     rationale: "Disabling unused filesystems reduces the local attack surface."
-    remediation: "echo 'install cramfs /bin/false' > /etc/modprobe.d/cramfs.conf"
+    remediation: "printf '%s\\n' 'install cramfs /bin/false' 'blacklist cramfs' > /etc/modprobe.d/cramfs.conf && modprobe -r cramfs"
     severity: medium
     # all: each rule is true when cramfs is disabled. `none` would fail a hardened host.
     condition: all

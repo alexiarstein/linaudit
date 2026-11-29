@@ -180,7 +180,9 @@ El título es el del caso "cumple"; cuando falla, el reporte muestra el detalle 
 
 Controles cargados dinámicamente desde archivos de políticas YAML en `/etc/linaudit/rules.d/` o en rutas pasadas con `--rules-dir` (la opción se repite; no se separa con comas). Compatible con la sintaxis de Security Configuration Assessment (SCA) de Atomicorp / AWP Agent / Wazuh.
 
-`/etc/linaudit/rules.d` se carga solo y sus reglas `c:` se ejecutan como root. El directorio y cada archivo tienen que ser de root, no ser escribibles por el grupo ni por otros, y no ser enlaces simbólicos. Si no lo son, el archivo no se ejecuta y el reporte lleva un error `SCA-TRUST`. Las rutas de `--rules-dir` las elige quien invoca el comando y no pasan por ese control.
+`/etc/linaudit/rules.d` se carga solo y sus reglas `c:` se ejecutan como root. El directorio, cada archivo y cada directorio padre hasta `/` tienen que ser de root, no ser escribibles por el grupo ni por otros, y no ser enlaces simbólicos. El archivo se abre sin seguir enlaces y se vuelve a comprobar sobre ese descriptor. Si no cumple, no se ejecuta y el reporte lleva un error `SCA-TRUST`. Las rutas de `--rules-dir` las elige quien invoca el comando y no pasan por ese control.
+
+El id en el reporte es `SCA-<id de la política>-<id del control>` (`SCA-sample-filesystem-hardening-9001`). El número del control es local a su política; sin el prefijo, la misma excepción taparía dos políticas distintas.
 
 Una condición distinta de `all`, `any` o `none` (también con espacios) es un error del control, no se evalúa como `all`. Una regla que no se puede interpretar, una variable `$NOMBRE` sin definir, un archivo que no se pudo leer o un comando que no llegó a terminar tampoco cuentan como "no coincidió".
 
