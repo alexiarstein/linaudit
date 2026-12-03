@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::Context;
-use super::util::{check_file_perm, command_output, file_mode, find_command, glob, mode_within};
+use super::util::{check_file_perm, command_output, expand_all, file_mode, find_command, glob, live_command, mode_within};
 use crate::model::{Emitter, ResultExt, Severity::{self, *}};
 use crate::tr;
 
@@ -325,8 +325,152 @@ pub fn run(ctx: &Context, em: &mut Emitter) {
     };
 
     evaluate_config(em, &cfg);
+    // Lo que soporta el OpenSSH instalado (el cliente ssh viene del mismo paquete fuente que sshd)
+    let supported = live_command(ctx, "ssh", &["-Q", "kex"]);
+    post_quantum_kex(em, &cfg, supported.as_deref());
     check_match_blocks(ctx, em);
     check_files(ctx, em);
+    rsa_key_sizes(ctx, em);
+}
+
+/// Intercambio de claves híbrido post-cuántico: ML-KEM (OpenSSH 9.9+, default desde 10.0) o
+/// NTRU Prime (9.0+). Protege lo que viaja hoy de "cosechar ahora, descifrar después".
+fn is_pq_kex(alg: &str) -> bool {
+    alg.starts_with("mlkem") || alg.starts_with("sntrup")
+}
+
+/// SSH-017. `supported` es la salida de `ssh -Q kex` (None si no se pudo correr).
+pub fn post_quantum_kex(em: &mut Emitter, cfg: &SshdConfig, supported: Option<&str>) {
+    let Some(list) = value(em, cfg, "SSH-017", Medium, "kexalgorithms", "") else { return };
+    // Sin sshd -T, una lista ausente o relativa a los defaults (+, -, ^) depende de la versión.
+    if cfg.is_static && (list.is_empty() || list.starts_with(['+', '-', '^'])) {
+        em.na("SSH-017", Medium, tr!("Post-quantum SSH key exchange")).with_detail(tr!("requires sshd -T"));
+        return;
+    }
+    if let Some(pq) = list.split(',').find(|a| is_pq_kex(a)) {
+        em.pass("SSH-017", Medium, tr!("Post-quantum SSH key exchange")).with_detail(pq.to_string());
+        return;
+    }
+    let shown: String = list.split(',').take(3).collect::<Vec<_>>().join(",");
+    let detail = format!("KexAlgorithms {shown}{}", if list.split(',').count() > 3 { ",..." } else { "" });
+    match supported {
+        Some(s) if !s.split_whitespace().any(is_pq_kex) => {
+            em.warn("SSH-017", Medium, tr!("OpenSSH without post-quantum key exchange"))
+                .with_detail(detail)
+                .with_fix(tr!("Update OpenSSH: 9.0+ has sntrup761x25519-sha512, 9.9+ mlkem768x25519-sha256"));
+        }
+        _ => {
+            em.fail("SSH-017", Medium, tr!("Post-quantum key exchange excluded from sshd"))
+                .with_detail(detail)
+                .with_fix(tr!(
+                    "Remove the fixed KexAlgorithms line, or put mlkem768x25519-sha256,sntrup761x25519-sha512 first"
+                ));
+        }
+    }
+}
+
+/// Clave RSA mínima: la NSA tolera RSA >= 3072 como puente hasta la migración post-cuántica.
+const MIN_RSA_BITS: u32 = 3072;
+
+/// Base64 estándar (el de las claves públicas OpenSSH). None si hay un carácter inválido.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut buf, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Bits del módulo de una clave pública `ssh-rsa` en base64 (string tipo, mpint e, mpint n).
+fn rsa_bits(b64: &str) -> Option<u32> {
+    fn field<'a>(b: &'a [u8], i: &mut usize) -> Option<&'a [u8]> {
+        let len = u32::from_be_bytes(b.get(*i..*i + 4)?.try_into().ok()?) as usize;
+        *i += 4;
+        let f = b.get(*i..i.checked_add(len)?)?;
+        *i += len;
+        Some(f)
+    }
+    let blob = base64_decode(b64)?;
+    let mut i = 0;
+    if field(&blob, &mut i)? != b"ssh-rsa" {
+        return None;
+    }
+    field(&blob, &mut i)?; // e
+    let n = field(&blob, &mut i)?;
+    let n = &n[n.iter().position(|&b| b != 0)?..];
+    Some((n.len() as u32 - 1) * 8 + (8 - n[0].leading_zeros()))
+}
+
+/// Claves `ssh-rsa` de menos de `MIN_RSA_BITS` en un archivo de claves públicas o authorized_keys
+/// (con o sin opciones delante): (n° de línea, bits).
+pub fn small_rsa_keys(text: &str) -> Vec<(usize, u32)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some(pos) = words.iter().position(|w| *w == "ssh-rsa") {
+            if let Some(bits) = words.get(pos + 1).and_then(|k| rsa_bits(k)) {
+                if bits < MIN_RSA_BITS {
+                    out.push((n + 1, bits));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// SSH-018: claves RSA chicas en la clave de host, en authorized_keys y en las claves de los usuarios.
+fn rsa_key_sizes(ctx: &Context, em: &mut Emitter) {
+    if !ctx.root {
+        em.error("SSH-018", Medium, tr!("SSH RSA keys of at least 3072 bits"))
+            .with_detail(tr!("root is required to read the users' ~/.ssh"));
+        return;
+    }
+    let files = expand_all(
+        ctx,
+        &[
+            "/etc/ssh/ssh_host_rsa_key.pub",
+            "/root/.ssh/authorized_keys",
+            "/root/.ssh/authorized_keys2",
+            "/root/.ssh/*.pub",
+            "/home/*/.ssh/authorized_keys",
+            "/home/*/.ssh/authorized_keys2",
+            "/home/*/.ssh/*.pub",
+        ],
+    );
+    let mut found = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(ctx.path(f)) else { continue };
+        for (line, bits) in small_rsa_keys(&text) {
+            found.push(format!("{f}:{line} ({bits} bits)"));
+        }
+    }
+    if found.is_empty() {
+        em.pass("SSH-018", Medium, tr!("SSH RSA keys of at least 3072 bits"));
+    } else {
+        let more = if found.len() > 5 { format!(" (+{})", found.len() - 5) } else { String::new() };
+        em.fail("SSH-018", Medium, tr!("SSH RSA keys under 3072 bits"))
+            .with_detail(format!("{}{more}", found[..found.len().min(5)].join(" ")))
+            .with_fix(tr!("Replace them with Ed25519 keys (ssh-keygen -t ed25519) or RSA of 3072+ bits"));
+    }
 }
 
 /// Valor de `key` para un control. Si el parseo estático quedó incompleto y el valor no es fiable,
@@ -593,6 +737,68 @@ mod tests {
         assert_eq!(r["SSH-001"].status, Status::Fail);
         assert_eq!(r["SSH-006"].status, Status::Fail);
         assert_eq!(r["SSH-006"].detail, "ciphers: aes256-cbc,3des-cbc macs: hmac-md5 kex: diffie-hellman-group14-sha1");
+    }
+
+    fn pq(cfg: &SshdConfig, supported: Option<&str>) -> CheckResult {
+        let mut em = Emitter::new("ssh");
+        post_quantum_kex(&mut em, cfg, supported);
+        em.into_results().remove(0)
+    }
+
+    #[test]
+    fn kex_post_cuantico() {
+        let t = |kex: &str| SshdConfig::from_sshd_t(&format!("kexalgorithms {kex}\n"));
+        // Default de OpenSSH 10 (con el "-*-sha1" de GoldenDog aplicado)
+        let r = pq(&t("mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256"), None);
+        assert_eq!((r.status, r.detail.as_str()), (Status::Pass, "mlkem768x25519-sha256"));
+        // Lista fija de una guía vieja: el OpenSSH instalado sí los soporta -> FAIL
+        let fixed = t("curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp521,diffie-hellman-group16-sha512");
+        let r = pq(&fixed, Some("curve25519-sha256\nmlkem768x25519-sha256\n"));
+        assert_eq!(r.status, Status::Fail);
+        assert_eq!(r.detail, "KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp521,...");
+        // OpenSSH viejo, sin algoritmos post-cuánticos: actualizar, no tocar la config
+        assert_eq!(pq(&fixed, Some("curve25519-sha256\necdh-sha2-nistp256\n")).status, Status::Warn);
+    }
+
+    #[test]
+    fn kex_post_cuantico_en_parseo_estatico() {
+        // La trampa: un KexAlgorithms fijo se detecta aun sin root
+        let cfg = static_cfg(&[("/etc/ssh/sshd_config", "KexAlgorithms curve25519-sha256\n")]);
+        assert_eq!(pq(&cfg, None).status, Status::Fail);
+        // Relativo a los defaults (como el "-*-sha1" de GoldenDog) o ausente: depende de la versión
+        let cfg = static_cfg(&[("/etc/ssh/sshd_config", "KexAlgorithms -*-sha1\n")]);
+        assert_eq!(pq(&cfg, None).status, Status::Na);
+        let cfg = static_cfg(&[("/etc/ssh/sshd_config", "X11Forwarding no\n")]);
+        assert_eq!(pq(&cfg, None).status, Status::Na);
+    }
+
+    const RSA_2048: &str = "AAAAB3NzaC1yc2EAAAADAQABAAABAQCqGwE1sWqIR2Y5QB7G8TF1f/dbIdyencJuFlr7pGPmlbTDyfog9WNnMR5mm9SviqxV8Jd5hiNuzIleN3FGsuZKT52ox0Vw4vVkfRNiSfetNUJk367ekxZBqQN4+11jWWVc0wsQajBX5sKiqOSENltqcYSch0vECsdZGtaLYsV5dYha6LWaJ9+iAxga4u10lvlBzdmkvRMh+M631+VJkKoah7f9HIfgyvN5RULkKmxJagTLUgr/yFIIqKcU7G8HNjV5KiuM1l7BsHdWm2KtA5ZnhiEl7rdvM9GrQzznbzIqYSK9KNtCBeHbWjLf1yMLkFvU7EXPYbbFhbICyM+K8akr";
+    const RSA_3072: &str = "AAAAB3NzaC1yc2EAAAADAQABAAABgQCllM/mPM/d4DGWICks/QyJeDMEXnG6Xk5vKSWK6qyBw6MQ+Ttj8o03yje6w3MpuqVuDNsnA6QiSSHa7Zu4GvaGG0rGq/8zuEYXE8HWup5jrcbSQgkgd/ISiXB4aAa7/N5gpeJTh5ilx+Ot33lW/3oQlrocdp/LejcD5A53qzpOatjI5+zLY7Vaj+5ey+Gz/rYEuOZWrU6MV87Nyo5tsiX/EV+3Brg15wreaOoTgm+dre5ujAF0YHaLuPFmzNL+5NKRXfrnZSWzlhU1OCV+2BINSPfIJ2YtTQxMGuCzdy2ie407Dq6Kfc2+eO3LlFL74NI4+ULBLbKORNalq+fcgppAmY0AUdC2rwyS5xUpiYzzT3lx0mg/iT5tTwbbzwvJIupuZxmcuamvkLL90wHCa47d5/Y+dwC7y1oS1UCoDuu2votmEvboyWnH5rwLdQAytmpoqLHnVXd1bUFSpk/W+GrN/JBIfYieRhj4DSt8LhGpZUVZM40l0tdVkbECxDIjuEM=";
+
+    #[test]
+    fn bits_de_claves_rsa() {
+        assert_eq!(rsa_bits(RSA_2048), Some(2048));
+        assert_eq!(rsa_bits(RSA_3072), Some(3072));
+        assert_eq!(rsa_bits("AAAAC3NzaC1lZDI1NTE5AAAAIA"), None); // ssh-ed25519
+        assert_eq!(rsa_bits("no es base64!"), None);
+        let ak = format!(
+            "# comentario ssh-rsa {RSA_2048}\nfrom=\"10.0.0.1\",no-pty ssh-rsa {RSA_2048} viejo@pc\n\
+             ssh-rsa {RSA_3072} nuevo@pc\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA x\n"
+        );
+        assert_eq!(small_rsa_keys(&ak), vec![(2, 2048)]);
+    }
+
+    #[test]
+    fn claves_rsa_chicas_en_host_y_usuarios() {
+        let mut f = Fixture::new();
+        f.file("/etc/ssh/ssh_host_rsa_key.pub", &format!("ssh-rsa {RSA_3072} root@pc\n"))
+            .file("/home/ana/.ssh/authorized_keys", &format!("ssh-rsa {RSA_2048} ana@vieja\n"))
+            .file("/home/ana/.ssh/id_rsa.pub", &format!("ssh-rsa {RSA_3072} ana@pc\n"));
+        let r = f.run(|ctx, em| rsa_key_sizes(ctx, em));
+        assert_eq!(r["SSH-018"].status, Status::Fail);
+        assert_eq!(r["SSH-018"].detail, "/home/ana/.ssh/authorized_keys:1 (2048 bits)");
+        f.is_root = false;
+        assert_eq!(f.run(|ctx, em| rsa_key_sizes(ctx, em))["SSH-018"].status, Status::Error);
     }
 
     fn static_cfg(files: &[(&str, &str)]) -> SshdConfig {

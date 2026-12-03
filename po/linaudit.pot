@@ -5,7 +5,7 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: linaudit 0.3.1\n"
+"Project-Id-Version: linaudit 0.4.0\n"
 "Report-Msgid-Bugs-To: https://github.com/alexiarstein/linaudit/issues\n"
 "Language: \n"
 "MIME-Version: 1.0\n"
@@ -306,12 +306,12 @@ msgid "PARTIAL SCORE: only the categories {categories} were evaluated; this is n
 msgstr ""
 
 #: crates/linaudit/src/text.rs
-#. {name} is replaced by a value: keep it exactly as is
-msgid "Coverage {pct}%: {n} checks could not be evaluated (missing root?). Until they are, the score cannot exceed 6/10."
+msgid "A check module crashed: a whole category was lost. Until it is evaluated again, the score cannot exceed 6/10."
 msgstr ""
 
 #: crates/linaudit/src/text.rs
-msgid "A check module crashed: a whole category was lost. Until it is evaluated again, the score cannot exceed 6/10."
+#. {name} is replaced by a value: keep it exactly as is
+msgid "Coverage {pct}%: {n} checks could not be evaluated (missing root?). Until they are, the score cannot exceed 6/10."
 msgstr ""
 
 #: crates/linaudit/src/text.rs
@@ -415,12 +415,12 @@ msgid "Preparing…"
 msgstr ""
 
 #: crates/linaudit/src/tui/ui.rs
-#. {name} is replaced by a value: keep it exactly as is
-msgid "Coverage {pct}% · capped at 6/10"
+msgid "Module crashed · capped at 6/10"
 msgstr ""
 
 #: crates/linaudit/src/tui/ui.rs
-msgid "Module crashed · capped at 6/10"
+#. {name} is replaced by a value: keep it exactly as is
+msgid "Coverage {pct}% · capped at 6/10"
 msgstr ""
 
 #: crates/linaudit/src/tui/ui.rs
@@ -1677,6 +1677,34 @@ msgid "Replace with a legal banner without the \\r \\m \\s \\v escapes"
 msgstr ""
 
 #: crates/linaudit-core/src/checks/hardening.rs
+msgid "Post-quantum TLS key exchange (OpenSSL)"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "requires running on the audited system"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "openssl is not installed"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "OpenSSL without post-quantum key exchange"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "Needs OpenSSL 3.5+; meanwhile, terminate TLS on an up-to-date reverse proxy"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "Post-quantum TLS key exchange excluded by OpenSSL configuration"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "Put X25519MLKEM768 first in Groups, or remove the line to use OpenSSL's defaults"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/hardening.rs
 msgid "SELinux in Enforcing mode"
 msgstr ""
 
@@ -2565,6 +2593,46 @@ msgid "could not read or evaluate the configuration (not root?)"
 msgstr ""
 
 #: crates/linaudit-core/src/checks/ssh.rs
+msgid "Post-quantum SSH key exchange"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "requires sshd -T"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "OpenSSH without post-quantum key exchange"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Update OpenSSH: 9.0+ has sntrup761x25519-sha512, 9.9+ mlkem768x25519-sha256"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Post-quantum key exchange excluded from sshd"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Remove the fixed KexAlgorithms line, or put mlkem768x25519-sha256,sntrup761x25519-sha512 first"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "SSH RSA keys of at least 3072 bits"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "root is required to read the users' ~/.ssh"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "SSH RSA keys under 3072 bits"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Replace them with Ed25519 keys (ssh-keygen -t ed25519) or RSA of 3072+ bits"
+msgstr ""
+
+#: crates/linaudit-core/src/checks/ssh.rs
 msgid "Setting could not be determined"
 msgstr ""
 
@@ -2635,10 +2703,6 @@ msgstr ""
 
 #: crates/linaudit-core/src/checks/ssh.rs
 msgid "Weak cryptographic algorithms"
-msgstr ""
-
-#: crates/linaudit-core/src/checks/ssh.rs
-msgid "requires sshd -T"
 msgstr ""
 
 #: crates/linaudit-core/src/checks/ssh.rs

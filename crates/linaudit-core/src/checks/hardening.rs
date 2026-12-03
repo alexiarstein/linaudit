@@ -2,7 +2,9 @@
 //! MAC (SELinux/AppArmor), auditoría, hora, logging, parámetros de kernel, servicios innecesarios.
 
 use super::Context;
-use super::util::{active_services, check_sysctl, command_output, find_command, glob, live_command, login_defs_get, read};
+use super::util::{
+    active_services, check_sysctl, command_output, expand_all, find_command, glob, grep_files, live_command, login_defs_get, read,
+};
 use crate::model::{Emitter, ResultExt, Severity::*};
 use crate::tr;
 
@@ -154,6 +156,57 @@ pub fn run(ctx: &Context, em: &mut Emitter) {
             .with_detail(leaky.join(" "))
             .with_fix(tr!("Replace with a legal banner without the \\r \\m \\s \\v escapes"));
     }
+
+    tls_post_quantum(ctx, em);
+}
+
+/// Configs de OpenSSL que pueden fijar los grupos de TLS (Debian/Ubuntu, RHEL y su crypto-policies).
+const OPENSSL_CONFIGS: &[&str] = &[
+    "/etc/ssl/openssl.cnf",
+    "/etc/ssl/openssl.cnf.d/*.cnf",
+    "/etc/pki/tls/openssl.cnf",
+    "/etc/pki/tls/openssl.d/*.cnf",
+    "/etc/crypto-policies/back-ends/opensslcnf.config",
+];
+
+/// HRD-018: TLS con intercambio de claves híbrido post-cuántico (X25519MLKEM768, OpenSSL 3.5+).
+fn tls_post_quantum(ctx: &Context, em: &mut Emitter) {
+    let title = tr!("Post-quantum TLS key exchange (OpenSSL)");
+    if !ctx.is_live() {
+        em.na("HRD-018", Medium, title).with_detail(tr!("requires running on the audited system"));
+        return;
+    }
+    let Some(groups) = live_command(ctx, "openssl", &["list", "-tls-groups"]) else {
+        em.na("HRD-018", Medium, title).with_detail(tr!("openssl is not installed"));
+        return;
+    };
+    let files = expand_all(ctx, OPENSSL_CONFIGS);
+    let re = regex::Regex::new(r"(?i)^\s*(Groups|Curves)\s*=").expect("regex");
+    let lines: Vec<(String, usize, String)> = grep_files(ctx, &files, &re, None);
+    let version = || live_command(ctx, "openssl", &["version"]).unwrap_or_default();
+    tls_post_quantum_eval(em, &groups, version, &lines);
+}
+
+/// HRD-018 a partir de `openssl list -tls-groups` y de las líneas Groups/Curves de las configs.
+pub fn tls_post_quantum_eval(em: &mut Emitter, groups: &str, version: impl Fn() -> String, lines: &[(String, usize, String)]) {
+    if !groups.to_ascii_lowercase().contains("x25519mlkem768") {
+        em.warn("HRD-018", Medium, tr!("OpenSSL without post-quantum key exchange"))
+            .with_detail(version().trim().to_string())
+            .with_fix(tr!("Needs OpenSSL 3.5+; meanwhile, terminate TLS on an up-to-date reverse proxy"));
+        return;
+    }
+    let fixed: Vec<String> = lines
+        .iter()
+        .filter(|(_, _, line)| !line.to_ascii_lowercase().contains("mlkem"))
+        .map(|(f, n, _)| format!("{f}:{n}"))
+        .collect();
+    if fixed.is_empty() {
+        em.pass("HRD-018", Medium, tr!("Post-quantum TLS key exchange (OpenSSL)")).with_detail("X25519MLKEM768");
+    } else {
+        em.fail("HRD-018", Medium, tr!("Post-quantum TLS key exchange excluded by OpenSSL configuration"))
+            .with_detail(fixed.join(" "))
+            .with_fix(tr!("Put X25519MLKEM768 first in Groups, or remove the line to use OpenSSL's defaults"));
+    }
 }
 
 /// HRD-001: control de acceso obligatorio.
@@ -268,14 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn tls_post_cuantico() {
+        let eval = |groups: &str, lines: &[(String, usize, String)]| {
+            let mut em = Emitter::new("hardening");
+            tls_post_quantum_eval(&mut em, groups, || "OpenSSL 3.0.17 1 Jul 2025".into(), lines);
+            em.into_results().remove(0)
+        };
+        let groups = "secp256r1\nX25519\nX25519MLKEM768\nSecP384r1MLKEM1024\n";
+        assert_eq!(eval(groups, &[]).status, Status::Pass);
+        let line = |l: &str| ("/etc/ssl/openssl.cnf".to_string(), 42, l.to_string());
+        assert_eq!(eval(groups, &[line("Groups = X25519MLKEM768:X25519")]).status, Status::Pass);
+        let r = eval(groups, &[line("Groups = X25519:secp384r1")]);
+        assert_eq!((r.status, r.detail.as_str()), (Status::Fail, "/etc/ssl/openssl.cnf:42"));
+        // OpenSSL viejo (Debian 12): actualizar o poner un proxy delante
+        let r = eval("secp256r1\nX25519\n", &[]);
+        assert_eq!((r.status, r.detail.as_str()), (Status::Warn, "OpenSSL 3.0.17 1 Jul 2025"));
+    }
+
+    #[test]
     fn sistema_endurecido() {
         let r = hardened().run(run);
         // HRD-003 necesita auditctl, que en fixtures no se ejecuta
         assert_eq!(r["HRD-003"].status, Status::Na);
-        for (id, x) in r.iter().filter(|(id, _)| *id != "HRD-003") {
+        // HRD-018 necesita openssl en el sistema auditado (ver tls_post_cuantico)
+        assert_eq!(r["HRD-018"].status, Status::Na);
+        for (id, x) in r.iter().filter(|(id, _)| !["HRD-003", "HRD-018"].contains(&id.as_str())) {
             assert_eq!(x.status, Status::Pass, "{id}: {x:?}");
         }
-        assert_eq!(r.len(), 17);
+        assert_eq!(r.len(), 18);
         assert_eq!(r["HRD-001"].detail, "2 perfiles cargados");
         assert_eq!(r["HRD-006"].detail, "filebeat");
     }

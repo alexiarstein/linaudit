@@ -1,3 +1,17 @@
+linaudit (0.4.0-1) unstable; urgency=medium
+
+  * New upstream release: post-quantum cryptography checks.
+  * SSH-017: sshd must offer a hybrid post-quantum key exchange
+    (mlkem768x25519-sha256 or sntrup761x25519-sha512). FAIL when a fixed
+    KexAlgorithms list leaves them out; WARN when the installed OpenSSH has
+    none (older than 9.0).
+  * SSH-018: no RSA keys under 3072 bits in the SSH host key or in the
+    authorized_keys and ~/.ssh/*.pub of root and the users. Requires root.
+  * HRD-018: OpenSSL must support X25519MLKEM768 (3.5+) and no Groups/Curves
+    line in openssl.cnf or crypto-policies may leave it out.
+
+ -- Alexia Michelle <alexia@lexiworks.dev>  Thu, 03 Dec 2026 15:15:54 -0300
+
 linaudit (0.3.1-1) unstable; urgency=medium
 
   * New upstream release.

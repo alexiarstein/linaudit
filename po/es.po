@@ -315,14 +315,14 @@ msgstr "cumplimiento ponderado {pct}% · puntaje fino {raw}"
 msgid "PARTIAL SCORE: only the categories {categories} were evaluated; this is not the system score."
 msgstr "PUNTAJE PARCIAL: solo se evaluaron las categorías {categories}; no es el puntaje del sistema."
 
+#: crates/linaudit/src/text.rs
+msgid "A check module crashed: a whole category was lost. Until it is evaluated again, the score cannot exceed 6/10."
+msgstr "Un módulo de control se cayó: se perdió una categoría entera. Hasta volver a evaluarla, el puntaje no puede superar 6/10."
+
 #. {name} is replaced by a value: keep it exactly as is
 #: crates/linaudit/src/text.rs
 msgid "Coverage {pct}%: {n} checks could not be evaluated (missing root?). Until they are, the score cannot exceed 6/10."
 msgstr "Cobertura {pct}%: {n} controles no pudieron evaluarse (¿falta root?). Hasta completarlos el puntaje no puede superar 6/10."
-
-#: crates/linaudit/src/text.rs
-msgid "A check module crashed: a whole category was lost. Until it is evaluated again, the score cannot exceed 6/10."
-msgstr "Un módulo de control se cayó: se perdió una categoría entera. Hasta volver a evaluarla, el puntaje no puede superar 6/10."
 
 #. {name} is replaced by a value: keep it exactly as is
 #: crates/linaudit/src/text.rs
@@ -424,14 +424,14 @@ msgstr "Auditando"
 msgid "Preparing…"
 msgstr "Preparando…"
 
+#: crates/linaudit/src/tui/ui.rs
+msgid "Module crashed · capped at 6/10"
+msgstr "Módulo caído · tope 6/10"
+
 #. {name} is replaced by a value: keep it exactly as is
 #: crates/linaudit/src/tui/ui.rs
 msgid "Coverage {pct}% · capped at 6/10"
 msgstr "Cobertura {pct}% · tope 6/10"
-
-#: crates/linaudit/src/tui/ui.rs
-msgid "Module crashed · capped at 6/10"
-msgstr "Módulo caído · tope 6/10"
 
 #. {name} is replaced by a value: keep it exactly as is
 #: crates/linaudit/src/tui/ui.rs
@@ -1693,6 +1693,34 @@ msgid "Replace with a legal banner without the \\r \\m \\s \\v escapes"
 msgstr "Reemplazar por un banner legal sin escapes \\r \\m \\s \\v"
 
 #: crates/linaudit-core/src/checks/hardening.rs
+msgid "Post-quantum TLS key exchange (OpenSSL)"
+msgstr "Intercambio de claves TLS post-cuántico (OpenSSL)"
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "requires running on the audited system"
+msgstr "requiere correr en el sistema auditado"
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "openssl is not installed"
+msgstr "openssl no está instalado"
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "OpenSSL without post-quantum key exchange"
+msgstr "OpenSSL sin intercambio de claves post-cuántico"
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "Needs OpenSSL 3.5+; meanwhile, terminate TLS on an up-to-date reverse proxy"
+msgstr "Requiere OpenSSL 3.5+; mientras tanto, terminar TLS en un proxy inverso actualizado"
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "Post-quantum TLS key exchange excluded by OpenSSL configuration"
+msgstr "La configuración de OpenSSL excluye el intercambio de claves TLS post-cuántico"
+
+#: crates/linaudit-core/src/checks/hardening.rs
+msgid "Put X25519MLKEM768 first in Groups, or remove the line to use OpenSSL's defaults"
+msgstr "Poner X25519MLKEM768 primero en Groups, o quitar la línea para usar los valores por defecto de OpenSSL"
+
+#: crates/linaudit-core/src/checks/hardening.rs
 msgid "SELinux in Enforcing mode"
 msgstr "SELinux en modo Enforcing"
 
@@ -2581,6 +2609,46 @@ msgid "could not read or evaluate the configuration (not root?)"
 msgstr "no se pudo leer ni evaluar la configuración (¿sin root?)"
 
 #: crates/linaudit-core/src/checks/ssh.rs
+msgid "Post-quantum SSH key exchange"
+msgstr "Intercambio de claves SSH post-cuántico"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "requires sshd -T"
+msgstr "requiere sshd -T"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "OpenSSH without post-quantum key exchange"
+msgstr "OpenSSH sin intercambio de claves post-cuántico"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Update OpenSSH: 9.0+ has sntrup761x25519-sha512, 9.9+ mlkem768x25519-sha256"
+msgstr "Actualizar OpenSSH: 9.0+ trae sntrup761x25519-sha512, 9.9+ mlkem768x25519-sha256"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Post-quantum key exchange excluded from sshd"
+msgstr "sshd excluye el intercambio de claves post-cuántico"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Remove the fixed KexAlgorithms line, or put mlkem768x25519-sha256,sntrup761x25519-sha512 first"
+msgstr "Quitar la línea KexAlgorithms fija, o poner primero mlkem768x25519-sha256,sntrup761x25519-sha512"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "SSH RSA keys of at least 3072 bits"
+msgstr "Claves RSA de SSH de al menos 3072 bits"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "root is required to read the users' ~/.ssh"
+msgstr "se necesita root para leer el ~/.ssh de los usuarios"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "SSH RSA keys under 3072 bits"
+msgstr "Claves RSA de SSH de menos de 3072 bits"
+
+#: crates/linaudit-core/src/checks/ssh.rs
+msgid "Replace them with Ed25519 keys (ssh-keygen -t ed25519) or RSA of 3072+ bits"
+msgstr "Reemplazarlas por claves Ed25519 (ssh-keygen -t ed25519) o RSA de 3072+ bits"
+
+#: crates/linaudit-core/src/checks/ssh.rs
 msgid "Setting could not be determined"
 msgstr "No se pudo determinar el ajuste"
 
@@ -2652,10 +2720,6 @@ msgstr "X11Forwarding habilitado"
 #: crates/linaudit-core/src/checks/ssh.rs
 msgid "Weak cryptographic algorithms"
 msgstr "Algoritmos criptográficos débiles"
-
-#: crates/linaudit-core/src/checks/ssh.rs
-msgid "requires sshd -T"
-msgstr "requiere sshd -T"
 
 #: crates/linaudit-core/src/checks/ssh.rs
 msgid "No weak cryptographic algorithms"

@@ -40,6 +40,8 @@ El título es el del caso "cumple"; cuando falla, el reporte muestra el detalle 
 | SSH-014 | MEDIUM | Permisos de sshd_config |
 | SSH-015 | HIGH | Claves privadas de host con permisos correctos |
 | SSH-016 | MEDIUM | Sin clave de host DSA |
+| SSH-017 | MEDIUM | Intercambio de claves SSH post-cuántico (mlkem768x25519 / sntrup761x25519) |
+| SSH-018 | MEDIUM | Claves RSA de SSH de al menos 3072 bits (host, authorized_keys, ~/.ssh) |
 
 ## filesystem
 
@@ -134,6 +136,7 @@ El título es el del caso "cumple"; cuando falla, el reporte muestra el detalle 
 | HRD-015 | LOW | Protección anti fuerza bruta activa |
 | HRD-016 | LOW | umask por defecto restrictivo |
 | HRD-017 | LOW | Banners locales sin datos del sistema |
+| HRD-018 | MEDIUM | Intercambio de claves TLS post-cuántico en OpenSSL (X25519MLKEM768) |
 
 ## persistence
 
