@@ -217,9 +217,10 @@ pub fn active_services(ctx: &Context, names: &[&str]) -> HashSet<String> {
         .collect()
 }
 
-/// Resultado completo de un comando: si salió bien, stdout y stderr.
+/// Resultado completo de un comando: si salió bien, el código de salida, stdout y stderr.
 pub struct CmdOutput {
     pub ok: bool,
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -237,6 +238,7 @@ pub fn live_command_full(ctx: &Context, name: &str, args: &[&str], env: &[(&str,
         .ok()?;
     Some(CmdOutput {
         ok: out.status.success(),
+        code: out.status.code(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
@@ -313,31 +315,41 @@ pub enum Timed {
 }
 
 /// Ejecuta un comando (sin shell) sobre el sistema real, matándolo si supera `limit`.
+/// El proceso queda en su propio grupo: al vencer el plazo se mata el grupo, así un
+/// hijo en segundo plano no puede dejar el pipe abierto y frenar la auditoría.
 /// `None` si no se audita el sistema real o el comando no existe.
 pub fn live_command_timeout(ctx: &Context, name: &str, args: &[&str], limit: std::time::Duration) -> Option<Timed> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc::channel;
     if !ctx.is_live() {
         return None;
     }
-    let mut child = Command::new(find_command(name)?)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    // leer en hilos para que un pipe lleno no bloquee al proceso
+    let mut cmd = Command::new(find_command(name)?);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Safety: corre en el hijo, después de fork y antes de exec. setpgid es async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+    }
+    let mut child = cmd.spawn().ok()?;
+    let pgid = child.id() as i32;
+    let _ = unsafe { libc::setpgid(pgid, pgid) };
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;
-    let t_out = std::thread::spawn(move || {
+    let (tx_out, rx_out) = channel();
+    let (tx_err, rx_err) = channel();
+    // leer en hilos para que un pipe lleno no bloquee al proceso
+    std::thread::spawn(move || {
         let mut v = Vec::new();
         let _ = out.read_to_end(&mut v);
-        v
+        let _ = tx_out.send(v);
     });
-    let t_err = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut v = Vec::new();
         let _ = err.read_to_end(&mut v);
-        v
+        let _ = tx_err.send(v);
     });
     let deadline = std::time::Instant::now() + limit;
     let status = loop {
@@ -345,17 +357,36 @@ pub fn live_command_timeout(ctx: &Context, name: &str, args: &[&str], limit: std
             Ok(Some(st)) => break st,
             Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => {
-                let _ = child.kill();
+                kill_group(pgid);
                 let _ = child.wait();
+                let _ = rx_out.recv_timeout(std::time::Duration::from_millis(200));
+                let _ = rx_err.recv_timeout(std::time::Duration::from_millis(200));
                 return Some(Timed::TimedOut);
             }
         }
     };
+    let (Some(stdout), Some(stderr)) = (recv_until(&rx_out, deadline), recv_until(&rx_err, deadline)) else {
+        kill_group(pgid);
+        let _ = rx_out.recv_timeout(std::time::Duration::from_millis(200));
+        let _ = rx_err.recv_timeout(std::time::Duration::from_millis(200));
+        return Some(Timed::TimedOut);
+    };
+    // El comando ya entregó su salida. Los hijos que hayan quedado no deben sobrevivir.
+    kill_group(pgid);
     Some(Timed::Done(CmdOutput {
         ok: status.success(),
-        stdout: String::from_utf8_lossy(&t_out.join().unwrap_or_default()).into_owned(),
-        stderr: String::from_utf8_lossy(&t_err.join().unwrap_or_default()).into_owned(),
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     }))
+}
+
+fn recv_until(rx: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: std::time::Instant) -> Option<Vec<u8>> {
+    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok()
+}
+
+fn kill_group(pgid: i32) {
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
 
 /// Archivos que coinciden con un glob simple de bash: `dir/prefijo*sufijo`, con un solo `*`
@@ -475,6 +506,15 @@ mod tests {
         assert!(dpkg_installed(st, "a"));
         assert!(!dpkg_installed(st, "unattended-upgrades"));
         assert!(!dpkg_installed(st, "b"));
+    }
+
+    #[test]
+    fn un_hijo_en_segundo_plano_no_bloquea_el_plazo() {
+        let ctx = Context::new(crate::system::OsInfo::parse("ID=debian\n"), false, true);
+        let started = std::time::Instant::now();
+        let out = live_command_timeout(&ctx, "sh", &["-c", "sleep 30 &"], std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "elapsed {:?}", started.elapsed());
+        assert!(matches!(out, Some(Timed::TimedOut)));
     }
 
     #[test]
